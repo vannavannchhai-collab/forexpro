@@ -1,0 +1,70 @@
+name: Build Unsigned iOS IPA
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    name: Build ForexAnalyzerPro IPA
+    runs-on: macos-14
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen &> /dev/null; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Generate Xcode Project
+        run: |
+          xcodegen generate
+
+      - name: Build & Archive Unsigned App
+        run: |
+          mkdir -p build
+          xcodebuild \
+            -project ForexAnalyzerPro.xcodeproj \
+            -scheme ForexAnalyzerPro \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/ForexAnalyzerPro.xcarchive \
+            archive \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES
+
+      - name: Package Unsigned IPA
+        run: |
+          APP_PATH="build/ForexAnalyzerPro.xcarchive/Products/Applications/ForexAnalyzerPro.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "Error: .app bundle not found at $APP_PATH"
+            exit 1
+          fi
+          mkdir -p build/ipa/Payload
+          cp -R "$APP_PATH" build/ipa/Payload/
+          cd build/ipa
+          zip -r -q ../ForexAnalyzerPro.ipa Payload
+          cd ../..
+          ls -lh build/ForexAnalyzerPro.ipa
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ForexAnalyzerPro-Unsigned-IPA
+          path: build/ForexAnalyzerPro.ipa
+          retention-days: 30
