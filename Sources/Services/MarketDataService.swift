@@ -126,7 +126,7 @@ final class MarketDataService {
         let urlStr = "https://api.binance.com/api/v3/klines?symbol=\(binanceSymbol)&interval=\(timeframe.binanceInterval)&limit=180"
         guard let url = URL(string: urlStr) else { return nil }
         do {
-            let (data, response) = try await session.data(for: url)
+            let (data, response) = try await session.data(from: url)
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
                   let rows = try? JSONSerialization.jsonObject(with: data) as? [[Any]] else {
                 return nil
@@ -164,7 +164,7 @@ final class MarketDataService {
         ]
         guard let url = comp.url else { return nil }
         do {
-            let (data, response) = try await session.data(for: url)
+            let (data, response) = try await session.data(from: url)
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
                   let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let values = root["values"] as? [[String: Any]] else {
