@@ -1,6 +1,30 @@
 import Foundation
 import SwiftUI
 
+enum DataSourceMode: String, CaseIterable, Identifiable, Codable {
+    case auto = "Auto (MT5 → Spot → Yahoo)"
+    case mt5Only = "MT5 Only"
+    case spotOnly = "Spot / TwelveData"
+
+    var id: String { rawValue }
+}
+
+enum FeedOrigin: String {
+    case mt5Live = "MT5 LIVE"
+    case spotLive = "SPOT LIVE"
+    case yahooLive = "YAHOO"
+    case simulated = "SIM"
+
+    var color: Color {
+        switch self {
+        case .mt5Live: return Color(red: 0.0, green: 0.90, blue: 0.46)
+        case .spotLive: return Color(red: 0.15, green: 0.92, blue: 0.72)
+        case .yahooLive: return .cyan
+        case .simulated: return .orange
+        }
+    }
+}
+
 enum ForexSymbol: String, CaseIterable, Identifiable, Codable {
     case xauusd = "XAU/USD"
     case btcusd = "BTC/USD"
@@ -11,6 +35,22 @@ enum ForexSymbol: String, CaseIterable, Identifiable, Codable {
     case gbpjpy = "GBP/JPY"
 
     var id: String { rawValue }
+
+    var mt5BaseSymbol: String {
+        switch self {
+        case .xauusd: return "XAUUSD"
+        case .btcusd: return "BTCUSD"
+        case .eurusd: return "EURUSD"
+        case .gbpusd: return "GBPUSD"
+        case .usdjpy: return "USDJPY"
+        case .audusd: return "AUDUSD"
+        case .gbpjpy: return "GBPJPY"
+        }
+    }
+
+    var binanceSymbol: String? {
+        self == .btcusd ? "BTCUSDT" : nil
+    }
 
     var yahooTicker: String {
         switch self {
@@ -55,10 +95,10 @@ enum ForexSymbol: String, CaseIterable, Identifiable, Codable {
 
     var pipValuePerStandardLot: Double {
         switch self {
-        case .xauusd: return 10.0     // $10 per 0.10 move on 1.00 lot (100 oz)
-        case .btcusd: return 1.0      // $1 per $1 move on 1.00 lot
+        case .xauusd: return 10.0
+        case .btcusd: return 1.0
         case .eurusd, .gbpusd, .audusd: return 10.0
-        case .usdjpy, .gbpjpy: return 6.70 // Approximate USD value per pip
+        case .usdjpy, .gbpjpy: return 6.70
         }
     }
 
@@ -97,13 +137,43 @@ enum Timeframe: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    var higherTimeframe: Timeframe {
+        switch self {
+        case .m5, .m15: return .h1
+        case .m30, .h1: return .h4
+        case .h4, .d1: return .d1
+        }
+    }
+
+    var twelveDataInterval: String {
+        switch self {
+        case .m5: return "5min"
+        case .m15: return "15min"
+        case .m30: return "30min"
+        case .h1: return "1h"
+        case .h4: return "4h"
+        case .d1: return "1day"
+        }
+    }
+
+    var binanceInterval: String {
+        switch self {
+        case .m5: return "5m"
+        case .m15: return "15m"
+        case .m30: return "30m"
+        case .h1: return "1h"
+        case .h4: return "4h"
+        case .d1: return "1d"
+        }
+    }
+
     var yahooInterval: String {
         switch self {
         case .m5: return "5m"
         case .m15: return "15m"
         case .m30: return "30m"
         case .h1: return "1h"
-        case .h4: return "1h"   // Resampled into 4H candles
+        case .h4: return "1h"
         case .d1: return "1d"
         }
     }
@@ -194,6 +264,10 @@ struct TechnicalAnalysisResult {
     let bias: SignalBias
     let confluenceScore: Int
     let rsi14: Double
+    let stochK: Double
+    let vwap: Double
+    let ichimokuBullish: Bool
+    let fvgZoneText: String
     let ema9: [Double?]
     let ema21: [Double?]
     let ema50: [Double?]
@@ -225,5 +299,5 @@ struct TickerQuote: Identifiable {
     let bias: SignalBias
     let confluenceScore: Int
     let rsi14: Double
-    let isLive: Bool
+    let origin: FeedOrigin
 }
