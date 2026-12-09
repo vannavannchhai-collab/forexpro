@@ -2,8 +2,16 @@ import Foundation
 
 struct MarketFetchResult {
     let candles: [Candle]
-    let isLive: Bool
+    let origin: FeedOrigin
     let previousClose: Double?
+}
+
+struct MT5ConnectionConfig {
+    let serverURL: String
+    let apiKey: String
+    let symbolSuffix: String
+    let twelveDataKey: String
+    let mode: DataSourceMode
 }
 
 final class MarketDataService {
@@ -13,13 +21,54 @@ final class MarketDataService {
 
     private init() {
         let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 10
-        config.timeoutIntervalForResource = 15
+        config.timeoutIntervalForRequest = 8
+        config.timeoutIntervalForResource = 12
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         self.session = URLSession(configuration: config)
     }
 
-    func fetchCandles(for symbol: ForexSymbol, timeframe: Timeframe) async -> MarketFetchResult {
+    func fetchCandles(
+        for symbol: ForexSymbol,
+        timeframe: Timeframe,
+        mt5Config: MT5ConnectionConfig
+    ) async -> MarketFetchResult {
+        let trimmedURL = mt5Config.serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tdKey = mt5Config.twelveDataKey.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // 1. MT5 Bridge (if configured and not spotOnly)
+        if mt5Config.mode != .spotOnly, !trimmedURL.isEmpty {
+            if let mt5Result = await fetchFromMT5(
+                symbol: symbol,
+                timeframe: timeframe,
+                baseURL: trimmedURL,
+                apiKey: mt5Config.apiKey,
+                suffix: mt5Config.symbolSuffix
+            ) {
+                return mt5Result
+            }
+            if mt5Config.mode == .mt5Only {
+                return MarketFetchResult(
+                    candles: generateFallbackCandles(for: symbol, timeframe: timeframe, count: 140),
+                    origin: .simulated,
+                    previousClose: nil
+                )
+            }
+        }
+
+        // 2. Real Spot Data: Binance (BTC/USD, no key needed) & TwelveData (XAU/USD + Forex)
+        if let binanceSym = symbol.binanceSymbol {
+            if let btcResult = await fetchFromBinance(binanceSymbol: binanceSym, timeframe: timeframe) {
+                return btcResult
+            }
+        }
+
+        if !tdKey.isEmpty {
+            if let tdResult = await fetchFromTwelveData(symbol: symbol, timeframe: timeframe, apiKey: tdKey) {
+                return tdResult
+            }
+        }
+
+        // 3. Yahoo Finance Fallback
         let encodedTicker = symbol.yahooTicker.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? symbol.yahooTicker
         let urlString = "https://query1.finance.yahoo.com/v8/finance/chart/\(encodedTicker)?interval=\(timeframe.yahooInterval)&range=\(timeframe.yahooRange)"
 
@@ -34,15 +83,178 @@ final class MarketDataService {
                     }
                 }
             } catch {
-                // Fall back to simulated candles seamlessly
+                // Fall back to simulated candles
             }
         }
 
         return MarketFetchResult(
             candles: generateFallbackCandles(for: symbol, timeframe: timeframe, count: 140),
-            isLive: false,
+            origin: .simulated,
             previousClose: nil
         )
+    }
+
+    func testMT5Connection(serverURL: String, apiKey: String) async -> (ok: Bool, message: String) {
+        let cleanBase = serverURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let url = URL(string: "\(cleanBase)/health") else {
+            return (false, "Invalid Server URL")
+        }
+        var req = URLRequest(url: url)
+        if !apiKey.isEmpty {
+            req.setValue(apiKey, forHTTPHeaderField: "X-API-Key")
+        }
+        do {
+            let (data, response) = try await session.data(for: req)
+            guard let http = response as? HTTPURLResponse else {
+                return (false, "No HTTP response")
+            }
+            if http.statusCode == 200,
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                let broker = json["broker"] as? String ?? "MT5"
+                let server = json["server"] as? String ?? ""
+                return (true, "Connected: \(broker) (\(server))")
+            }
+            return (false, "HTTP \(http.statusCode)")
+        } catch {
+            return (false, error.localizedDescription)
+        }
+    }
+
+    // MARK: - Binance Real Spot Klines (Free, No Key)
+
+    private func fetchFromBinance(binanceSymbol: String, timeframe: Timeframe) async -> MarketFetchResult? {
+        let urlStr = "https://api.binance.com/api/v3/klines?symbol=\(binanceSymbol)&interval=\(timeframe.binanceInterval)&limit=180"
+        guard let url = URL(string: urlStr) else { return nil }
+        do {
+            let (data, response) = try await session.data(for: url)
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                  let rows = try? JSONSerialization.jsonObject(with: data) as? [[Any]] else {
+                return nil
+            }
+            var candles: [Candle] = []
+            candles.reserveCapacity(rows.count)
+            for r in rows {
+                guard r.count >= 6,
+                      let tsMs = r[0] as? Double,
+                      let oStr = r[1] as? String, let o = Double(oStr),
+                      let hStr = r[2] as? String, let h = Double(hStr),
+                      let lStr = r[3] as? String, let l = Double(lStr),
+                      let cStr = r[4] as? String, let c = Double(cStr),
+                      let vStr = r[5] as? String, let v = Double(vStr) else {
+                    continue
+                }
+                candles.append(Candle(id: candles.count, date: Date(timeIntervalSince1970: tsMs / 1000.0), open: o, high: h, low: l, close: c, volume: v))
+            }
+            guard candles.count >= 20 else { return nil }
+            return MarketFetchResult(candles: candles, origin: .spotLive, previousClose: candles.first?.open)
+        } catch {
+            return nil
+        }
+    }
+
+    // MARK: - TwelveData Real Spot XAU/USD & Forex
+
+    private func fetchFromTwelveData(symbol: ForexSymbol, timeframe: Timeframe, apiKey: String) async -> MarketFetchResult? {
+        guard var comp = URLComponents(string: "https://api.twelvedata.com/time_series") else { return nil }
+        comp.queryItems = [
+            URLQueryItem(name: "symbol", value: symbol.rawValue),
+            URLQueryItem(name: "interval", value: timeframe.twelveDataInterval),
+            URLQueryItem(name: "outputsize", value: "180"),
+            URLQueryItem(name: "apikey", value: apiKey)
+        ]
+        guard let url = comp.url else { return nil }
+        do {
+            let (data, response) = try await session.data(for: url)
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let values = root["values"] as? [[String: Any]] else {
+                return nil
+            }
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone(secondsFromGMT: 0)
+            formatter.dateFormat = timeframe == .d1 ? "yyyy-MM-dd" : "yyyy-MM-dd HH:mm:ss"
+
+            var candles: [Candle] = []
+            for item in values.reversed() {
+                guard let dtStr = item["datetime"] as? String,
+                      let oStr = item["open"] as? String, let o = Double(oStr),
+                      let hStr = item["high"] as? String, let h = Double(hStr),
+                      let lStr = item["low"] as? String, let l = Double(lStr),
+                      let cStr = item["close"] as? String, let c = Double(cStr) else {
+                    continue
+                }
+                let date = formatter.date(from: dtStr) ?? Date()
+                let vol = Double((item["volume"] as? String) ?? "0") ?? 0
+                candles.append(Candle(id: candles.count, date: date, open: o, high: h, low: l, close: c, volume: vol))
+            }
+            guard candles.count >= 20 else { return nil }
+            return MarketFetchResult(candles: candles, origin: .spotLive, previousClose: candles.first?.open)
+        } catch {
+            return nil
+        }
+    }
+
+    // MARK: - MT5 Bridge
+
+    private func fetchFromMT5(
+        symbol: ForexSymbol,
+        timeframe: Timeframe,
+        baseURL: String,
+        apiKey: String,
+        suffix: String
+    ) async -> MarketFetchResult? {
+        let cleanBase = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let mt5Symbol = symbol.mt5BaseSymbol + suffix.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard var components = URLComponents(string: "\(cleanBase)/candles") else { return nil }
+        components.queryItems = [
+            URLQueryItem(name: "symbol", value: mt5Symbol),
+            URLQueryItem(name: "timeframe", value: timeframe.rawValue),
+            URLQueryItem(name: "count", value: "180")
+        ]
+        guard let url = components.url else { return nil }
+
+        var request = URLRequest(url: url)
+        if !apiKey.isEmpty {
+            request.setValue(apiKey, forHTTPHeaderField: "X-API-Key")
+        }
+
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let rawCandles = root["candles"] as? [[String: Any]] else {
+                return nil
+            }
+
+            var candles: [Candle] = []
+            candles.reserveCapacity(rawCandles.count)
+            for item in rawCandles {
+                guard let t = item["time"] as? Double,
+                      let o = item["open"] as? Double,
+                      let h = item["high"] as? Double,
+                      let l = item["low"] as? Double,
+                      let c = item["close"] as? Double else {
+                    continue
+                }
+                let v = item["volume"] as? Double ?? 0
+                candles.append(
+                    Candle(
+                        id: candles.count,
+                        date: Date(timeIntervalSince1970: t),
+                        open: o,
+                        high: h,
+                        low: l,
+                        close: c,
+                        volume: v
+                    )
+                )
+            }
+            guard candles.count >= 20 else { return nil }
+            return MarketFetchResult(candles: candles, origin: .mt5Live, previousClose: candles.first?.open)
+        } catch {
+            return nil
+        }
     }
 
     private func parseYahooChart(data: Data, resample4H: Bool) -> MarketFetchResult? {
@@ -92,7 +304,7 @@ final class MarketDataService {
         guard rawCandles.count >= 20 else { return nil }
 
         let finalCandles = resample4H ? resampleTo4H(rawCandles) : rawCandles
-        return MarketFetchResult(candles: Array(finalCandles.suffix(180)), isLive: true, previousClose: prevClose)
+        return MarketFetchResult(candles: Array(finalCandles.suffix(180)), origin: .yahooLive, previousClose: prevClose)
     }
 
     private func resampleTo4H(_ candles: [Candle]) -> [Candle] {
@@ -126,7 +338,6 @@ final class MarketDataService {
         let volatility = symbol.pipSize * (symbol == .btcusd ? 220 : (symbol == .xauusd ? 28 : 14))
         let now = Date()
 
-        // Seeded pseudo-random walk so chart looks realistic and structured
         var seed: UInt64 = UInt64(abs(symbol.rawValue.hashValue)) &+ UInt64(abs(timeframe.rawValue.hashValue))
         func nextUnit() -> Double {
             seed = seed &* 6364136223846793005 &+ 1442695040888963407
