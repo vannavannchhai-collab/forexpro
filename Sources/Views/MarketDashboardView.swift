@@ -3,21 +3,16 @@ import SwiftUI
 struct MarketDashboardView: View {
     @EnvironmentObject var store: MarketStore
     @State private var copiedText: String? = nil
+    @State private var showMT5Settings: Bool = false
 
     var body: some View {
         NavigationView {
             ScrollView {
                 VStack(spacing: 14) {
-                    // Horizontal Watchlist Strip
                     watchlistStrip
-
-                    // Active Pair Header & Price
                     activePairHeader
-
-                    // Timeframe Selector
                     timeframeBar
 
-                    // Interactive Candlestick Chart
                     CandlestickChartView(
                         candles: store.candles,
                         analysis: store.analysis,
@@ -27,12 +22,11 @@ struct MarketDashboardView: View {
                         showLevels: store.showLevels
                     )
 
-                    // Overlay Toggles
                     overlayToggleBar
 
-                    // Sniper Signal & Entry/SL/TP Card
                     if let analysis = store.analysis {
                         sniperSignalCard(analysis)
+                        aiAnalystCard
                         indicatorMatrixCard(analysis)
                         pivotLevelsCard(analysis)
                     }
@@ -45,27 +39,44 @@ struct MarketDashboardView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(store.isLiveFeed ? Color.green : Color.orange)
-                            .frame(width: 8, height: 8)
-                        Text(store.isLiveFeed ? "LIVE" : "SIM")
-                            .font(.caption2.bold())
-                            .foregroundColor(store.isLiveFeed ? .green : .orange)
-                    }
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
-                        Task { await store.refreshActiveSymbol() }
+                        showMT5Settings = true
                     } label: {
-                        if store.isLoading {
-                            ProgressView().scaleEffect(0.8)
-                        } else {
-                            Image(systemName: "arrow.clockwise")
-                                .foregroundColor(.cyan)
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(store.feedOrigin.color)
+                                .frame(width: 8, height: 8)
+                            Text(store.feedOrigin.rawValue)
+                                .font(.caption2.bold())
+                                .foregroundColor(store.feedOrigin.color)
                         }
                     }
                 }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    HStack(spacing: 14) {
+                        Button {
+                            showMT5Settings = true
+                        } label: {
+                            Image(systemName: "gearshape.fill")
+                                .foregroundColor(.gray)
+                        }
+
+                        Button {
+                            Task { await store.refreshActiveSymbol() }
+                        } label: {
+                            if store.isLoading {
+                                ProgressView().scaleEffect(0.8)
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                                    .foregroundColor(.cyan)
+                            }
+                        }
+                    }
+                }
+            }
+            .sheet(isPresented: $showMT5Settings) {
+                MT5SettingsView()
+                    .environmentObject(store)
             }
         }
         .navigationViewStyle(.stack)
@@ -104,9 +115,15 @@ struct MarketDashboardView: View {
                     Text(store.selectedSymbol.rawValue)
                         .font(.title2.bold())
                         .foregroundColor(.white)
-                    Text(store.selectedSymbol.displayName)
-                        .font(.caption)
-                        .foregroundColor(.gray)
+                    if let htf = store.htfBias {
+                        Text("\(store.selectedTimeframe.higherTimeframe.rawValue): \(htf.rawValue)")
+                            .font(.system(size: 10, weight: .bold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(htf.color.opacity(0.18))
+                            .foregroundColor(htf.color)
+                            .cornerRadius(5)
+                    }
                 }
 
                 if let analysis = store.analysis {
@@ -210,7 +227,6 @@ struct MarketDashboardView: View {
                     .foregroundColor(res.bias.color)
             }
 
-            // Progress gauge
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text("Confluence Strength")
@@ -232,7 +248,6 @@ struct MarketDashboardView: View {
                 .frame(height: 7)
             }
 
-            // Entry / SL / TP1 / TP2
             HStack(spacing: 8) {
                 levelBox("ENTRY", res.entryPrice, color: .cyan, decimals: res.symbol.decimals)
                 levelBox("STOP LOSS", res.stopLoss, color: .red, decimals: res.symbol.decimals)
@@ -261,6 +276,47 @@ struct MarketDashboardView: View {
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.08), lineWidth: 1))
     }
 
+    private var aiAnalystCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("AI Deep Analysis", systemImage: "sparkles")
+                    .font(.headline)
+                    .foregroundColor(.cyan)
+                Spacer()
+                Button {
+                    Task { await store.runAIReview() }
+                } label: {
+                    if store.isLoadingAI {
+                        ProgressView().scaleEffect(0.75)
+                    } else {
+                        Text("Analyze Now")
+                            .font(.caption.bold())
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(Color.cyan.opacity(0.2))
+                            .foregroundColor(.cyan)
+                            .cornerRadius(6)
+                    }
+                }
+            }
+
+            if store.aiReviewText.isEmpty {
+                Text("កំពុងវិភាគទិន្នន័យ MTF & SMC...")
+                    .font(.caption)
+                    .foregroundColor(.gray)
+            } else {
+                Text(store.aiReviewText)
+                    .font(.caption)
+                    .foregroundColor(.white.opacity(0.92))
+                    .lineSpacing(4)
+            }
+        }
+        .padding(14)
+        .background(Color(red: 0.08, green: 0.10, blue: 0.14))
+        .cornerRadius(14)
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.cyan.opacity(0.28), lineWidth: 1))
+    }
+
     private func levelBox(_ title: String, _ value: Double, color: Color, decimals: Int) -> some View {
         let formatted = String(format: "%.\(decimals)f", value)
         return Button {
@@ -287,7 +343,7 @@ struct MarketDashboardView: View {
 
     private func indicatorMatrixCard(_ res: TechnicalAnalysisResult) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("7-Indicator Matrix")
+            Text("7-Formula Matrix")
                 .font(.headline)
                 .foregroundColor(.white)
 
