@@ -21,14 +21,17 @@ final class TechnicalAnalysisEngine {
         let ema200 = calculateEMA(values: closes, period: 200)
 
         let rsi14 = calculateRSI(values: closes, period: 14)
+        let stochK = calculateStochasticK(candles: candles, period: 14)
         let macd = calculateMACD(values: closes)
         let bb = calculateBollingerBands(values: closes, period: 20, multiplier: 2.0)
         let atr14 = calculateATR(candles: candles, period: 14)
         let supertrend = calculateSupertrend(candles: candles, period: 10, multiplier: 3.0)
+        let vwap = calculateVWAP(candles: candles)
+        let ichimokuBullish = calculateIchimokuBullish(candles: candles, lastClose: lastClose)
+        let fvgText = detectLatestFVG(candles: candles, decimals: symbol.decimals)
         let pivots = calculatePivots(candles: candles)
         let structure = detectMarketStructure(candles: candles)
 
-        // 7-Indicator Confluence Scoring (-7 to +7 mapped to 0..100%)
         var scoreSum = 0
         var breakdown: [IndicatorSignalItem] = []
         var reasons: [String] = []
@@ -64,16 +67,16 @@ final class TechnicalAnalysisEngine {
             bias: emaBias
         ))
 
-        // 2. RSI (14)
+        // 2. RSI (14) + Stochastic (14)
         let rsiBias: SignalBias
-        if rsi14 <= 30 {
+        if rsi14 <= 32 && stochK <= 25 {
             scoreSum += 2
             rsiBias = .strongBuy
-            reasons.append("RSI Oversold (\(String(format: "%.1f", rsi14)))")
-        } else if rsi14 >= 70 {
+            reasons.append("RSI & Stoch Oversold Confluence")
+        } else if rsi14 >= 68 && stochK >= 75 {
             scoreSum -= 2
             rsiBias = .strongSell
-            reasons.append("RSI Overbought (\(String(format: "%.1f", rsi14)))")
+            reasons.append("RSI & Stoch Overbought Confluence")
         } else if rsi14 > 54 {
             scoreSum += 1
             rsiBias = .buy
@@ -84,8 +87,8 @@ final class TechnicalAnalysisEngine {
             rsiBias = .neutral
         }
         breakdown.append(IndicatorSignalItem(
-            name: "RSI (14)",
-            valueText: String(format: "%.1f", rsi14),
+            name: "RSI / Stoch",
+            valueText: "\(String(format: "%.1f", rsi14)) / \(String(format: "%.0f", stochK))",
             bias: rsiBias
         ))
 
@@ -123,56 +126,61 @@ final class TechnicalAnalysisEngine {
             bias: stBias
         ))
 
-        // 5. Bollinger Bands (20, 2.0)
-        let upper = bb.upper.last ?? nil
-        let lower = bb.lower.last ?? nil
-        let mid = bb.middle.last ?? nil
-        let bbBias: SignalBias
-        if let l = lower, lastClose <= l {
+        // 5. Ichimoku Cloud + VWAP Flow
+        let ichiBias: SignalBias
+        if ichimokuBullish && lastClose > vwap {
+            scoreSum += 2
+            ichiBias = .strongBuy
+            reasons.append("Above Ichimoku Cloud & VWAP")
+        } else if !ichimokuBullish && lastClose < vwap {
+            scoreSum -= 2
+            ichiBias = .strongSell
+            reasons.append("Below Ichimoku Cloud & VWAP")
+        } else if lastClose > vwap {
             scoreSum += 1
-            bbBias = .buy
-            reasons.append("Price at Lower Bollinger Band")
-        } else if let u = upper, lastClose >= u {
-            scoreSum -= 1
-            bbBias = .sell
-            reasons.append("Price at Upper Bollinger Band")
-        } else if let m = mid, lastClose > m {
-            bbBias = .buy
-        } else if let m = mid, lastClose < m {
-            bbBias = .sell
+            ichiBias = .buy
         } else {
-            bbBias = .neutral
+            scoreSum -= 1
+            ichiBias = .sell
         }
         breakdown.append(IndicatorSignalItem(
-            name: "Bollinger (20,2)",
-            valueText: formatPrice(mid ?? lastClose, decimals: symbol.decimals),
-            bias: bbBias
+            name: "Ichimoku / VWAP",
+            valueText: formatPrice(vwap, decimals: symbol.decimals),
+            bias: ichiBias
         ))
 
-        // 6. Pivot Point Position
+        // 6. Bollinger Bands & Pivot
+        let upper = bb.upper.last ?? nil
+        let lower = bb.lower.last ?? nil
         let pivotBias: SignalBias
-        if lastClose > pivots.pivot {
+        if let l = lower, lastClose <= l {
             scoreSum += 1
             pivotBias = .buy
-        } else if lastClose < pivots.pivot {
+            reasons.append("Price at Lower BB Support")
+        } else if let u = upper, lastClose >= u {
             scoreSum -= 1
             pivotBias = .sell
+            reasons.append("Price at Upper BB Resistance")
+        } else if lastClose > pivots.pivot {
+            scoreSum += 1
+            pivotBias = .buy
         } else {
-            pivotBias = .neutral
+            scoreSum -= 1
+            pivotBias = .sell
         }
         breakdown.append(IndicatorSignalItem(
-            name: "Daily Pivot",
+            name: "BB / Pivot",
             valueText: formatPrice(pivots.pivot, decimals: symbol.decimals),
             bias: pivotBias
         ))
 
-        // 7. SMC Market Structure
+        // 7. SMC Market Structure & FVG
         let smcBias: SignalBias
-        if structure.contains("Bullish") {
+        if structure.contains("Bullish") || fvgText.contains("Bull") {
             scoreSum += 1
             smcBias = .buy
             reasons.append("SMC: \(structure)")
-        } else if structure.contains("Bearish") {
+        } else if structure.contains("Bearish") || fvgText.contains("Bear") {
             scoreSum -= 1
             smcBias = .sell
             reasons.append("SMC: \(structure)")
@@ -180,20 +188,20 @@ final class TechnicalAnalysisEngine {
             smcBias = .neutral
         }
         breakdown.append(IndicatorSignalItem(
-            name: "SMC Structure",
-            valueText: structure,
+            name: "SMC / FVG",
+            valueText: fvgText,
             bias: smcBias
         ))
 
-        let maxAbs = 10.0
-        let normalized = Int(min(98.0, max(12.0, ((Double(abs(scoreSum)) / maxAbs) * 75.0) + 23.0)))
+        let maxAbs = 11.0
+        let normalized = Int(min(98.0, max(14.0, ((Double(abs(scoreSum)) / maxAbs) * 74.0) + 24.0)))
 
         let finalBias: SignalBias
-        if scoreSum >= 5 {
+        if scoreSum >= 6 {
             finalBias = .strongBuy
         } else if scoreSum >= 2 {
             finalBias = .buy
-        } else if scoreSum <= -5 {
+        } else if scoreSum <= -6 {
             finalBias = .strongSell
         } else if scoreSum <= -2 {
             finalBias = .sell
@@ -201,12 +209,21 @@ final class TechnicalAnalysisEngine {
             finalBias = .neutral
         }
 
-        // Sniper ATR-based SL & TP calculation (1.65x ATR SL, 1:1.5 TP1, 1:2.5 TP2)
+        // Structure-Based SL: Swing Low/High (12 bars) +/- 0.65 * ATR, minimum 1.65 * ATR
         let effectiveATR = max(atr14, symbol.pipSize * 5)
-        let slDistance = effectiveATR * 1.65
-        let isLong = (finalBias == .strongBuy || finalBias == .buy || (finalBias == .neutral && scoreSum >= 0))
+        let minSLDist = effectiveATR * 1.65
+        let recent12 = candles.suffix(12)
+        let swingLow = recent12.map(\.low).min() ?? (lastClose - minSLDist)
+        let swingHigh = recent12.map(\.high).max() ?? (lastClose + minSLDist)
 
+        let isLong = (finalBias == .strongBuy || finalBias == .buy || (finalBias == .neutral && scoreSum >= 0))
         let entry = lastClose
+
+        let rawStructureSLDist = isLong
+            ? max(minSLDist, (entry - swingLow) + effectiveATR * 0.65)
+            : max(minSLDist, (swingHigh - entry) + effectiveATR * 0.65)
+        let slDistance = min(rawStructureSLDist, effectiveATR * 3.2)
+
         let stopLoss = isLong ? (entry - slDistance) : (entry + slDistance)
         let tp1 = isLong ? (entry + slDistance * 1.5) : (entry - slDistance * 1.5)
         let tp2 = isLong ? (entry + slDistance * 2.5) : (entry - slDistance * 2.5)
@@ -219,6 +236,10 @@ final class TechnicalAnalysisEngine {
             bias: finalBias,
             confluenceScore: finalBias == .neutral ? min(normalized, 55) : normalized,
             rsi14: rsi14,
+            stochK: stochK,
+            vwap: vwap,
+            ichimokuBullish: ichimokuBullish,
+            fvgZoneText: fvgText,
             ema9: ema9,
             ema21: ema21,
             ema50: ema50,
@@ -285,6 +306,57 @@ final class TechnicalAnalysisEngine {
         return 100.0 - (100.0 / (1.0 + rs))
     }
 
+    func calculateStochasticK(candles: [Candle], period: Int = 14) -> Double {
+        let slice = candles.suffix(period)
+        guard let hi = slice.map(\.high).max(),
+              let lo = slice.map(\.low).min(),
+              let close = candles.last?.close,
+              hi > lo else { return 50.0 }
+        return ((close - lo) / (hi - lo)) * 100.0
+    }
+
+    func calculateVWAP(candles: [Candle]) -> Double {
+        let slice = candles.suffix(24)
+        var pvSum = 0.0
+        var vSum = 0.0
+        for c in slice {
+            let typical = (c.high + c.low + c.close) / 3.0
+            let vol = max(1.0, c.volume)
+            pvSum += typical * vol
+            vSum += vol
+        }
+        return vSum > 0 ? (pvSum / vSum) : (candles.last?.close ?? 0)
+    }
+
+    func calculateIchimokuBullish(candles: [Candle], lastClose: Double) -> Bool {
+        func mid(_ n: Int) -> Double {
+            let s = candles.suffix(n)
+            let hi = s.map(\.high).max() ?? lastClose
+            let lo = s.map(\.low).min() ?? lastClose
+            return (hi + lo) / 2.0
+        }
+        let tenkan = mid(9)
+        let kijun = mid(26)
+        let spanA = (tenkan + kijun) / 2.0
+        let spanB = mid(52)
+        return lastClose > max(spanA, spanB)
+    }
+
+    func detectLatestFVG(candles: [Candle], decimals: Int) -> String {
+        guard candles.count >= 5 else { return "None" }
+        let start = max(2, candles.count - 18)
+        for i in stride(from: candles.count - 1, through: start, by: -1) {
+            let c0 = candles[i - 2]
+            let c2 = candles[i]
+            if c2.low > c0.high {
+                return "Bull FVG \(String(format: "%.\(decimals)f", c0.high))"
+            } else if c2.high < c0.low {
+                return "Bear FVG \(String(format: "%.\(decimals)f", c0.low))"
+            }
+        }
+        return "Balanced"
+    }
+
     func calculateMACD(values: [Double]) -> (line: Double, signal: Double, histogram: Double) {
         let ema12 = calculateEMA(values: values, period: 12)
         let ema26 = calculateEMA(values: values, period: 26)
@@ -343,7 +415,6 @@ final class TechnicalAnalysisEngine {
         let upperBand = hl2 + multiplier * atr
         let lowerBand = hl2 - multiplier * atr
 
-        // Determine bias over recent window
         let recent = candles.suffix(6)
         let avgClose = recent.map(\.close).reduce(0, +) / Double(max(1, recent.count))
         let isBullish = last.close >= avgClose
