@@ -7,7 +7,6 @@ struct SignalScannerView: View {
         NavigationView {
             ScrollView {
                 VStack(spacing: 12) {
-                    // Timeframe filter bar
                     HStack(spacing: 6) {
                         ForEach(Timeframe.allCases) { tf in
                             let active = store.selectedTimeframe == tf
@@ -76,12 +75,12 @@ struct SignalScannerView: View {
                         Text(quote.symbol.rawValue)
                             .font(.headline)
                             .foregroundColor(.white)
-                        Text(quote.isLive ? "LIVE" : "SIM")
+                        Text(quote.origin.rawValue)
                             .font(.system(size: 9, weight: .bold))
                             .padding(.horizontal, 5)
                             .padding(.vertical, 2)
-                            .background((quote.isLive ? Color.green : Color.orange).opacity(0.2))
-                            .foregroundColor(quote.isLive ? .green : .orange)
+                            .background(quote.origin.color.opacity(0.2))
+                            .foregroundColor(quote.origin.color)
                             .cornerRadius(4)
                     }
                     Text("RSI(14): \(String(format: "%.1f", quote.rsi14))")
